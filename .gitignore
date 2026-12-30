@@ -1,0 +1,5 @@
+.DS_Store
+__pycache__/
+*.pyc
+assets/_check*.png
+assets/_v_*.png
