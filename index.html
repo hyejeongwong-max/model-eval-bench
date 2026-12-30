@@ -323,7 +323,7 @@ textarea.f{resize:vertical;line-height:1.65}
 /* =========================================================
    1. 常量：维度 / 否决项 / 预设 / 内置评测集
    ========================================================= */
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 const DIMS = {
   image: [
@@ -782,7 +782,7 @@ async function startRun() {
   const track = S.activeTrack;
   const set = curSet(track);
   if (!set) return toast("先选一个评测集");
-  const models = activeModels(track).filter(m => m._pick && !m._skip);
+  const models = activeModels(track).filter(m => m._pick === true);
   if (!models.length) return toast("至少勾一个模型");
   if (!set.cases.length) return toast("这个评测集还没有题目");
 
@@ -1000,7 +1000,7 @@ function viewModels(host) {
         '<button class="btn sm" data-dup="' + m.id + '">复制</button>' +
         '<button class="btn sm danger" data-del="' + m.id + '">删除</button>' +
       '</div></div>';
-  }).join("") : '<div class="empty" style="grid-column:1/-1"><b>还没有模型</b>先从下面的推荐预设一键加入，或手动新增。</div>';
+  }).join("") : '<div class="empty" style="grid-column:1/-1"><b>还没有模型</b>模型池不预置任何模型：自己填模型 ID 加进来，名字随便叫，价格按你账单填。想省事也可以点上面的「从推荐预设加入」当模板，加完照样能改。</div>';
 
   host.innerHTML =
     '<div class="page-head"><h1>模型池</h1>' +
@@ -1466,7 +1466,7 @@ function viewRun(host) {
     const on = m._pick ? " on" : "";
     return '<span class="chip' + on + '" data-pick="' + m.id + '">' + esc(m.name) +
       '<i>' + (m.enabled ? "" : "已停用") + '</i></span>';
-  }).join("") : '<span class="tiny muted">模型池里还没有这条线的模型</span>';
+  }).join("") : '<span class="tiny muted">这条评测线还没有登记模型，先去「模型池」自己加一段：供应商 + 模型 ID + 单价。 </span><button class="btn sm" id="runGoModels">去模型池</button>';
 
   host.innerHTML =
     '<div class="page-head"><h1>跑批</h1>' +
@@ -1481,7 +1481,13 @@ function viewRun(host) {
           [1,2,3,4].map(n => '<option value="' + n + '"' + (Number(S.concurrency) === n ? " selected" : "") + '>' + n + '</option>').join("") +
         '</select></div>' +
       '</div>' +
-      '<div style="margin-top:13px"><label class="f">参与本次评测的模型</label><div class="chips" id="run-models">' + chips + '</div></div>' +
+      '<div style="margin-top:13px"><div class="row" style="justify-content:space-between;margin-bottom:6px">' +
+        '<label class="f" style="margin:0">参与本次评测的模型（自己勾）</label>' +
+        '<span class="row" style="gap:6px">' +
+          '<button class="btn sm" id="pickAll">全选</button>' +
+          '<button class="btn sm" id="pickNone">清空</button>' +
+        '</span></div>' +
+        '<div class="chips" id="run-models">' + chips + '</div></div>' +
       '<div class="hr"></div>' +
       '<div class="row">' +
         (RUNNING
@@ -1510,6 +1516,22 @@ function viewRun(host) {
     if (RUNNING) return toast("跑批中，先停再改");
     m._pick = !m._pick; saveProject(); render();
   }));
+
+  const pickAll = $("#pickAll");
+  if (pickAll) pickAll.addEventListener("click", () => {
+    if (RUNNING) return toast("跑批中，先停再改");
+    S.models.filter(m => m.track === t && m.enabled).forEach(m => { m._pick = true; });
+    saveProject(); render();
+  });
+  const pickNone = $("#pickNone");
+  if (pickNone) pickNone.addEventListener("click", () => {
+    if (RUNNING) return toast("跑批中，先停再改");
+    S.models.forEach(m => { m._pick = false; });
+    saveProject(); render();
+  });
+
+  const toModels = $("#runGoModels");
+  if (toModels) toModels.addEventListener("click", () => go("models"));
 
   const goBtn = $("#runGo");
   if (goBtn) goBtn.addEventListener("click", startRun);
@@ -2025,8 +2047,8 @@ async function boot() {
     S.weights = Object.assign({ image:{}, text:{} }, saved.weights || {});
     if (!S.weights.image.instr) S.weights = { image: { instr:35, style:25, consist:15, struct:15, design:10 }, text: { acc:40, comp:25, format:20, use:15 } };
   } else {
-    // 首启：给一份可直接开跑的初始状态
-    S.models = MODEL_PRESETS.map((p, i) => Object.assign({ id: "m_seed" + i, enabled: true, proto: "auto" }, p));
+    // 首启：模型池留空，全部由你自己填；题目给一套内置的，方便先跑通流程
+    S.models = [];
     S.sets = SEED_SETS.map(s => ({
       id: s.id, track: s.track, name: s.name, desc: s.desc, builtin: true,
       cases: s.cases.map((c, i) => Object.assign({ id: uid("c"), code: c.code, ref: "" }, c)),
@@ -2035,13 +2057,20 @@ async function boot() {
     S.openSet.text = "set_txt_base";
   }
 
+  // v1.1 迁移：把 1.0 自动预置的模型清掉，模型统一由你自己填
+  if (!S.seedsPurged) {
+    S.models = (S.models || []).filter(m => {
+      if (m.id.indexOf("m_seed") !== 0) return true;
+      return !MODEL_PRESETS.some(p => p.modelId === m.modelId);
+    });
+    S.seedsPurged = true;
+    saveProject();
+  }
+
   try { RUNS = (await kvGet("runs")) || []; } catch (e) { RUNS = []; }
 
-  // 默认勾选：各线前两个启用模型
-  ["image", "text"].forEach(t => {
-    const ms = S.models.filter(m => m.track === t && m.enabled);
-    ms.forEach((m, i) => { if (m._pick === undefined) m._pick = i < 2; });
-  });
+  // 不预设勾选：参评哪些模型由你每次自己选
+  S.models.forEach(m => { if (m._pick === undefined) m._pick = false; });
 
   $("#proxy").addEventListener("input", debounce(e => {
     S.proxy = e.target.value.trim(); saveProject();
